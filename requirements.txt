@@ -1,8 +1,9 @@
 streamlit
-huggingface_hub
 python-dotenv
 tavily-python
 langgraph
 pydantic
 rich
 google-generativeai
+requests
+fpdf2

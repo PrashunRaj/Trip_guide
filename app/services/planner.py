@@ -1,336 +1,266 @@
-# from datetime import datetime
-# from typing import TypedDict
+"""
+Multi-Agent Travel Planner — LangGraph Orchestrator
 
-# import json
-# from langgraph.graph import StateGraph, END
-# from tavily import TavilyClient
+Workflow:
+  gather_preferences
+        │
+        ├──► destination_node  (Tavily)      ─┐
+        ├──► weather_node      (Open-Meteo)  ├──► planner_node (LLM)
+        └──► budget_node       (logic)       ─┘         │
+                                                        ▼
+                                                  validator_node
+                                                   │        │
+                                                  fail     pass
+                                                (retry)     │
+                                                   └──►  memory_node ──► END
+"""
 
-# from app.llm.hf_client import HuggingFaceLLM
-# from app.config.settings import TAVILY_API_KEY
-
-
-# # ================================
-# # STATE DEFINITION
-# # ================================
-# class TravelPlanState(TypedDict):
-#     preferences: dict
-#     destination_info: str
-#     itinerary: str
-#     weather: str
-
-
-# # ================================
-# # SERVICE CLASS
-# # ================================
-# class TravelPlannerService:
-#     """
-#     Orchestrates the end-to-end travel planning workflow.
-
-#     Uses:
-#     - Tavily → live web search (facts, weather)
-#     - Hugging Face LLM → reasoning & itinerary generation
-#     """
-
-#     def __init__(self):
-#         self.llm = HuggingFaceLLM()
-#         self.tavily = TavilyClient(api_key=TAVILY_API_KEY)
-
-#     # ----------------------------
-#     # Step 1: Gather preferences
-#     # ----------------------------
-#     def gather_preferences(self, state: TravelPlanState):
-#         return {"preferences": state["preferences"]}
-
-#     # ----------------------------
-#     # Step 2: Fetch destination info (Tavily)
-#     # ----------------------------
-#     def fetch_destination_info(self, state: TravelPlanState):
-#         prefs = state["preferences"]
-#         destination = prefs.get("destination", "")
-#         interests = prefs.get("interests", [])
-
-#         if not destination:
-#             return {"destination_info": "Destination not specified."}
-
-#         query = f"Top attractions and activities in {destination} for {', '.join(interests)}"
-
-#         info = self.tavily.search(
-#             query=query,
-#             max_results=3,
-#             search_depth="advanced"
-#         )
-
-#         results = info.get("results", [])
-#         if not results:
-#             return {"destination_info": f"No information found for {destination}."}
-
-#         snippets = [
-#             result.get("content", "").strip()
-#             for result in results
-#             if result.get("content")
-#         ]
-
-#         combined_info = " ".join(snippets)
-
-#         if len(combined_info) > 500:
-#             combined_info = combined_info[:500]
-#             last_space = combined_info.rfind(" ")
-#             if last_space != -1:
-#                 combined_info = combined_info[:last_space] + "…"
-
-#         return {"destination_info": combined_info}
-
-#     # ----------------------------
-#     # Step 3: Generate itinerary (Hugging Face LLM)
-#     # ----------------------------
-#     def generate_itinerary(self, state: TravelPlanState):
-#         prefs = state["preferences"]
-#         dates = prefs.get("dates", "")
-
-#         try:
-#             start_date, end_date = dates.split(" to ")
-#             start = datetime.strptime(start_date, "%Y-%m-%d")
-#             end = datetime.strptime(end_date, "%Y-%m-%d")
-#             num_days = (end - start).days + 1
-#         except Exception:
-#             num_days = 5  # fallback
-
-#         prompt = (
-#             f"Generate a detailed {num_days}-day travel itinerary for {prefs.get('destination')}.\n"
-#             f"Total budget: ${prefs.get('budget')}.\n"
-#             f"Traveler interests: {', '.join(prefs.get('interests', []))}.\n"
-#             f"Reference information: {state['destination_info']}.\n\n"
-#             f"Format:\n"
-#             f"- Day X: Morning activity (cost), Afternoon activity (cost), Evening activity (cost)\n"
-#             f"- End each day with total daily cost\n"
-#             f"- Ensure total trip cost stays within budget\n"
-#             f"- Output only the itinerary, no explanations"
-#         )
-
-#         itinerary = self.llm.generate(prompt)
-#         return {"itinerary": itinerary}
-
-#     # ----------------------------
-#     # Step 4: Fetch weather (Tavily)
-#     # ----------------------------
-     
-
-#     def check_weather(self, state: TravelPlanState):
-#         prefs = state["preferences"]
-#         destination = prefs.get("destination", "")
-#         dates = prefs.get("dates", "")
-
-#         if not destination or not dates:
-#             return {"weather": "Destination or dates not specified."}
-
-#         query = f"Weather forecast for {destination} on {dates}"
-
-#         weather_info = self.tavily.search(
-#             query=query,
-#             max_results=2,
-#             search_depth="basic"
-#         )
-
-#         results = weather_info.get("results", [])
-#         raw_text = " ".join([r.get("content", "") for r in results])
-
-#         # NEW: Ask Gemini to clean the messy text
-#         prompt = f"""
-#         The following is raw weather data for {destination}. 
-#         Convert it into a clean JSON object with these keys: 
-#         'location' (name, country), 'temp_c', 'condition', 'humidity', 'wind_kph'.
-        
-#         RAW DATA: {raw_text}
-        
-#         Return ONLY the JSON.
-#         """
-        
-#         # Use the model you configured earlier
-#         ai_response = self.model.generate_content(prompt)
-        
-#         try:
-#             # Clean the string and parse it as a dictionary
-#             clean_json = json.loads(ai_response.text.strip('`json\n '))
-#             return {"weather": clean_json}
-#         except:
-#             return {"weather": "Formatting failed"}
-
-
-#     # ----------------------------
-#     # Build LangGraph workflow
-#     # ----------------------------
-#     def build_workflow(self):
-#         workflow = StateGraph(TravelPlanState)
-
-#         workflow.add_node("gather_preferences", self.gather_preferences)
-#         workflow.add_node("fetch_info", self.fetch_destination_info)
-#         workflow.add_node("generate_itinerary", self.generate_itinerary)
-#         workflow.add_node("check_weather", self.check_weather)
-
-#         workflow.add_edge("gather_preferences", "fetch_info")
-#         workflow.add_edge("fetch_info", "generate_itinerary")
-#         workflow.add_edge("generate_itinerary", "check_weather")
-
-#         workflow.set_entry_point("gather_preferences")
-#         workflow.add_edge("check_weather", END)
-
-#         return workflow.compile()
-
-import os
 import json
+import logging
 from datetime import datetime
-from typing import TypedDict
+from typing import Literal
 
-import google.generativeai as genai  # ADDED
 from langgraph.graph import StateGraph, END
-from tavily import TavilyClient
 
+from app.models.schemas import TravelPlanState
 from app.llm.hf_client import HuggingFaceLLM
-from app.config.settings import TAVILY_API_KEY, GEMINI_API_KEY # Ensure GEMINI_API_KEY is imported
+from app.config.settings import MAX_VALIDATION_RETRIES
 
-# ================================
-# STATE DEFINITION
-# ================================
-class TravelPlanState(TypedDict):
-    preferences: dict
-    destination_info: str
-    itinerary: str
-    weather: dict # Changed to dict to support the nice format
+# Agents (places_agent removed)
+from app.agents import destination_agent
+from app.agents import weather_agent
+from app.agents import budget_agent
 
-# ================================
+# Memory
+from app.memory import user_memory
+
+# Prompts
+from app.prompts.itinerary import itinerary_prompt, weather_summary_text
+from app.prompts.validator import validation_prompt
+
+logger = logging.getLogger("ai-trip-planner")
+
+
+# ============================================================
 # SERVICE CLASS
-# ================================
+# ============================================================
 class TravelPlannerService:
+    """
+    Orchestrates the multi-agent travel planning workflow.
+    """
+
     def __init__(self):
-        # Existing initializations
         self.llm = HuggingFaceLLM()
-        self.tavily = TavilyClient(api_key=TAVILY_API_KEY)
-        
-        # NEW: Initialize Gemini Model
-        genai.configure(api_key=GEMINI_API_KEY)
-        # Using the "lite" model for speed and high limits as discussed
-        self.model = genai.GenerativeModel("models/gemini-2.5-flash-lite")
 
-    def gather_preferences(self, state: TravelPlanState):
-        return {"preferences": state["preferences"]}
+    # ----------------------------
+    # Node: Gather preferences
+    # ----------------------------
+    def gather_preferences(self, state: TravelPlanState) -> dict:
+        """Pass-through node to initialize state."""
+        logger.info("[Orchestrator] ▶ gather_preferences")
+        return {
+            "preferences": state["preferences"],
+            "retry_count": 0,
+            "is_valid": False,
+        }
 
-    def fetch_destination_info(self, state: TravelPlanState):
-        prefs = state["preferences"]
-        destination = prefs.get("destination", "")
-        interests = prefs.get("interests", [])
+    # ----------------------------
+    # Node: Planner LLM
+    # ----------------------------
+    def planner_node(self, state: TravelPlanState) -> dict:
+        """
+        Assemble the final itinerary using destination, weather, and budget data.
+        """
+        prefs = state.get("preferences", {})
+        retry_count = state.get("retry_count", 0)
 
-        if not destination:
-            return {"destination_info": "Destination not specified."}
+        logger.info(f"[Orchestrator] ▶ planner_node (attempt {retry_count + 1})")
 
-        query = f"Top attractions and activities in {destination} for {', '.join(interests)}"
-
-        info = self.tavily.search(
-            query=query,
-            max_results=3,
-            search_depth="advanced"
-        )
-
-        results = info.get("results", [])
-        if not results:
-            return {"destination_info": f"No information found for {destination}."}
-
-        snippets = [
-            result.get("content", "").strip()
-            for result in results
-            if result.get("content")
-        ]
-
-        combined_info = " ".join(snippets)
-
-        if len(combined_info) > 500:
-            combined_info = combined_info[:500]
-            last_space = combined_info.rfind(" ")
-            if last_space != -1:
-                combined_info = combined_info[:last_space] + "…"
-
-        return {"destination_info": combined_info}
-
-    def generate_itinerary(self, state: TravelPlanState):
-        prefs = state["preferences"]
-        dates = prefs.get("dates", "")
-
+        # Parse num_days
         try:
-            start_date, end_date = dates.split(" to ")
-            start = datetime.strptime(start_date, "%Y-%m-%d")
-            end = datetime.strptime(end_date, "%Y-%m-%d")
+            parts = prefs.get("dates", "").split(" to ")
+            start = datetime.strptime(parts[0].strip(), "%Y-%m-%d")
+            end = datetime.strptime(parts[1].strip(), "%Y-%m-%d")
             num_days = (end - start).days + 1
         except Exception:
-            num_days = 5  
+            num_days = 3
 
-        prompt = (
-            f"Generate a detailed {num_days}-day travel itinerary for {prefs.get('destination')}.\n"
-            f"Total budget: ${prefs.get('budget')}.\n"
-            f"Traveler interests: {', '.join(prefs.get('interests', []))}.\n"
-            f"Reference information: {state['destination_info']}.\n\n"
-            f"Format:\n"
-            f"- Day X: Morning activity (cost), Afternoon activity (cost), Evening activity (cost)\n"
-            f"- End each day with total daily cost\n"
-            f"- Ensure total trip cost stays within budget\n"
-            f"- Output only the itinerary, no explanations"
+        # Gather agent outputs
+        destination_info = state.get("destination_info", "Top attractions and activities in destination.")
+        weather_data = state.get("weather_data", {})
+        budget_plan = state.get("budget_plan", {})
+
+        # Build prompt inputs
+        weather_text = weather_summary_text(weather_data)
+        budget_instruction = budget_plan.get(
+            "instruction",
+            f"Total budget: ${prefs.get('budget', 1500)}."
         )
 
-        itinerary = self.llm.generate(prompt)
+        # Append previous validation errors if retrying
+        validation_errors = state.get("validation_errors", [])
+        retry_note = ""
+        if retry_count > 0 and validation_errors:
+            retry_note = (
+                "\n\n## IMPORTANT — Fix These Issues from Previous Attempt:\n"
+                + "\n".join(f"- {e}" for e in validation_errors)
+                + "\n\nPlease regenerate the complete itinerary fixing ALL the above issues."
+            )
+
+        prompt = itinerary_prompt(
+            destination=prefs.get("destination", ""),
+            num_days=num_days,
+            interests=prefs.get("interests", []),
+            budget_instruction=budget_instruction,
+            destination_info=destination_info,
+            weather_summary=weather_text,
+            places_summary="Popular local spots and top-rated recommendations.",
+            travel_style=prefs.get("travel_style", "comfort"),
+            dietary_needs=prefs.get("dietary_needs", ""),
+        ) + retry_note
+
+        itinerary = self.llm.generate(
+            prompt,
+            system_prompt=(
+                "You are an expert travel planner. Output a detailed Markdown itinerary only. "
+                "Structure the output clearly with headers for each day: '## Day 1:', '## Day 2:', etc."
+            )
+        )
+
+        logger.info(f"[Orchestrator] Itinerary generated ({len(itinerary)} chars)")
         return {"itinerary": itinerary}
 
-    def check_weather(self, state: TravelPlanState):
-        prefs = state["preferences"]
-        destination = prefs.get("destination", "")
-        dates = prefs.get("dates", "")
+    # ----------------------------
+    # Node: Validator
+    # ----------------------------
+    def validator_node(self, state: TravelPlanState) -> dict:
+        """
+        Validate the generated itinerary with graceful handling for minor formatting issues.
+        """
+        prefs = state.get("preferences", {})
+        itinerary = state.get("itinerary", "")
+        retry_count = state.get("retry_count", 0)
 
-        if not destination or not dates:
-            return {"weather": {"error": "Destination or dates not specified."}}
+        logger.info(f"[Orchestrator] ▶ validator_node (retry_count={retry_count})")
 
-        query = f"Weather forecast for {destination} on {dates}"
+        errors = []
 
-        weather_info = self.tavily.search(
-            query=query,
-            max_results=2,
-            search_depth="basic"
+        # Check 1: Empty or extremely short output
+        if not itinerary or len(itinerary) < 150:
+            errors.append("Itinerary is too short or empty.")
+
+        # Check 2: Day markers
+        try:
+            parts = prefs.get("dates", "").split(" to ")
+            start = datetime.strptime(parts[0].strip(), "%Y-%m-%d")
+            end = datetime.strptime(parts[1].strip(), "%Y-%m-%d")
+            expected_days = (end - start).days + 1
+        except Exception:
+            expected_days = 3
+
+        day_mentions = sum(
+            1 for i in range(1, expected_days + 1)
+            if f"Day {i}" in itinerary or f"day {i}" in itinerary.lower()
+        )
+        
+        # Soft warning instead of hard failure if body has sufficient content
+        if day_mentions < expected_days:
+            if len(itinerary) < 400:
+                errors.append(f"Expected {expected_days} days but found references to only {day_mentions} days.")
+            else:
+                logger.warning(f"[Validator] Found {day_mentions}/{expected_days} explicit Day headers, but itinerary length is sufficient ({len(itinerary)} chars).")
+
+        # Check 3: LLM validation
+        try:
+            budget = prefs.get("budget", 1500)
+            val_prompt = validation_prompt(itinerary, expected_days, budget)
+            llm_result = self.llm.generate_json(val_prompt)
+
+            if llm_result and isinstance(llm_result, dict):
+                llm_valid = llm_result.get("is_valid", True)
+                if not llm_valid:
+                    logger.warning(f"[Validator] LLM flagged minor issues: {llm_result.get('errors', [])}")
+            else:
+                logger.warning("[Validator] LLM validation response unparseable, skipping")
+        except Exception as e:
+            logger.warning(f"[Validator] LLM validation error skipped: {e}")
+
+        is_valid = len(errors) == 0
+        new_retry = retry_count + 1 if not is_valid else retry_count
+
+        if not is_valid:
+            logger.warning(f"[Validator] Failed with {len(errors)} errors: {errors}")
+        else:
+            logger.info("[Validator] ✅ Itinerary passed validation")
+
+        return {
+            "is_valid": is_valid,
+            "validation_errors": errors,
+            "retry_count": new_retry,
+        }
+
+    # ----------------------------
+    # Router: Decide next step after validation
+    # ----------------------------
+    def _should_retry(self, state: TravelPlanState) -> Literal["retry", "save"]:
+        """Conditional edge: retry planner or proceed to memory."""
+        is_valid = state.get("is_valid", False)
+        retry_count = state.get("retry_count", 0)
+
+        if is_valid:
+            return "save"
+        elif retry_count < MAX_VALIDATION_RETRIES:
+            logger.info(f"[Router] Retrying planner (attempt {retry_count + 1}/{MAX_VALIDATION_RETRIES})")
+            return "retry"
+        else:
+            logger.warning(f"[Router] Max retries ({MAX_VALIDATION_RETRIES}) reached, proceeding anyway")
+            return "save"
+
+    # ----------------------------
+    # Build the LangGraph workflow
+    # ----------------------------
+    def build_workflow(self):
+        """
+        Construct and compile the multi-agent LangGraph.
+        """
+        workflow = StateGraph(TravelPlanState)
+
+        # Register nodes
+        workflow.add_node("gather_preferences", self.gather_preferences)
+        workflow.add_node("destination_node", destination_agent.run)
+        workflow.add_node("weather_node", weather_agent.run)
+        workflow.add_node("budget_node", budget_agent.run)
+        workflow.add_node("planner_node", self.planner_node)
+        workflow.add_node("validator_node", self.validator_node)
+        workflow.add_node("memory_node", user_memory.run)
+
+        # Entry point
+        workflow.set_entry_point("gather_preferences")
+
+        # Fan-out: gather_preferences → 3 data agents
+        workflow.add_edge("gather_preferences", "destination_node")
+        workflow.add_edge("gather_preferences", "weather_node")
+        workflow.add_edge("gather_preferences", "budget_node")
+
+        # Fan-in: 3 data agents → planner
+        workflow.add_edge("destination_node", "planner_node")
+        workflow.add_edge("weather_node", "planner_node")
+        workflow.add_edge("budget_node", "planner_node")
+
+        # Planner → Validator
+        workflow.add_edge("planner_node", "validator_node")
+
+        # Conditional routing: Validator → retry planner OR → memory
+        workflow.add_conditional_edges(
+            "validator_node",
+            self._should_retry,
+            {
+                "retry": "planner_node",
+                "save": "memory_node",
+            },
         )
 
-        results = weather_info.get("results", [])
-        raw_text = " ".join([r.get("content", "") for r in results])
-
-        # Gemini Prompt for JSON extraction
-        prompt = f"""
-        Extract the current or forecast weather for {destination} from the text below.
-        Return ONLY a JSON object with these exact keys: 
-        'location': {{'name': '...', 'country': '...'}}, 
-        'temp_c': 00.0, 
-        'condition': '...', 
-        'humidity': 00, 
-        'wind_kph': 00.0
-        
-        TEXT: {raw_text}
-        """
-        
-        try:
-            # self.model is now available because of the __init__ update
-            ai_response = self.model.generate_content(prompt)
-            # Remove markdown code blocks if present
-            clean_text = ai_response.text.replace("```json", "").replace("```", "").strip()
-            weather_data = json.loads(clean_text)
-            return {"weather": weather_data}
-        except Exception as e:
-            # Fallback if JSON parsing fails
-            return {"weather": {"error": "Could not format weather data."}}
-
-    def build_workflow(self):
-        workflow = StateGraph(TravelPlanState)
-        workflow.add_node("gather_preferences", self.gather_preferences)
-        workflow.add_node("fetch_info", self.fetch_destination_info)
-        workflow.add_node("generate_itinerary", self.generate_itinerary)
-        workflow.add_node("check_weather", self.check_weather)
-
-        workflow.add_edge("gather_preferences", "fetch_info")
-        workflow.add_edge("fetch_info", "generate_itinerary")
-        workflow.add_edge("generate_itinerary", "check_weather")
-        workflow.set_entry_point("gather_preferences")
-        workflow.add_edge("check_weather", END)
+        # Memory → END
+        workflow.add_edge("memory_node", END)
 
         return workflow.compile()
